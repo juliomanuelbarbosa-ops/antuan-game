@@ -2,9 +2,10 @@
 
 [![Download Latest APK](https://img.shields.io/badge/Download%20Latest%20APK-Direct%20.APK%20File-3DDC84?style=for-the-badge&logo=android&logoColor=white)](../../releases/latest/download/las-aventuras-de-antuan-debug.apk)
 [![View APK on GitHub Releases](https://img.shields.io/badge/GitHub%20Releases-Show%20APK%20Files-181717?style=for-the-badge&logo=github&logoColor=white)](../../releases/latest)
+[![Browse APK in Repo](https://img.shields.io/badge/Repo%20APK%20File-apk%2Flas--aventuras--de--antuan--debug.apk-0969DA?style=for-the-badge&logo=files&logoColor=white)](./apk/las-aventuras-de-antuan-debug.apk)
 [![Build Android APK Workflow](https://img.shields.io/badge/GitHub%20Actions-Build%20Android%20APK-2088FF?style=for-the-badge&logo=githubactions&logoColor=white)](../../actions/workflows/build-apk.yml)
 
-> **One-Click Android APK Download**: Click **Download Latest APK** above to download `las-aventuras-de-antuan-debug.apk` directly, or click **GitHub Releases** to view all compiled `.apk` files on GitHub. Every push to `main`/`master` (or manual run in **Actions → Build Android APK → Run workflow**) automatically builds and publishes the newest APK to **Releases** and **Actions Artifacts** — no local Android Studio or Gradle fixes required.
+> **One-Click Android APK Download**: Click **Download Latest APK** above to download `las-aventuras-de-antuan-debug.apk` directly, open **GitHub Releases** on the right sidebar, or download directly from [`apk/las-aventuras-de-antuan-debug.apk`](./apk/las-aventuras-de-antuan-debug.apk). Every push to `main`/`master` (or manual run in **Actions → Build Android APK → Run workflow**) automatically compiles the APK and publishes it to **Releases**, **`apk/`**, and **Actions Artifacts**.
 
 ---
 

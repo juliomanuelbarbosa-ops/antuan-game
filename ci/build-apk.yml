@@ -18,11 +18,13 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - name: Set up Node.js 20
+      - name: Set up Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
       - name: Set up JDK 17 (Temurin)
         uses: actions/setup-java@v4
@@ -59,11 +61,14 @@ jobs:
           fi
           npx cap sync android
 
-      - name: Enforce landscape orientation, SDK 26-35 & R8 rules
+      - name: Enforce landscape orientation, AGP 8.5.2, SDK 26-35 & R8 rules
         run: |
           MANIFEST="android/app/src/main/AndroidManifest.xml"
           if ! grep -q 'android:screenOrientation=' "$MANIFEST"; then
             sed -i 's/android:name=".MainActivity"/android:name=".MainActivity" android:screenOrientation="sensorLandscape"/' "$MANIFEST"
+          fi
+          if [ -f "android/build.gradle" ]; then
+            sed -i "s/com.android.tools.build:gradle:[0-9.]\+/com.android.tools.build:gradle:8.5.2/" android/build.gradle
           fi
           if [ -f "android/variables.gradle" ]; then
             sed -i 's/minSdkVersion = [0-9]\+/minSdkVersion = 26/' android/variables.gradle
@@ -83,12 +88,10 @@ jobs:
           }
           EOF
 
-      - name: Self-heal Gradle wrapper if gradle-wrapper.jar is missing
+      - name: Ensure Gradle 8.10.2 wrapper is ready
         working-directory: android
         run: |
-          if [ ! -f "gradle/wrapper/gradle-wrapper.jar" ]; then
-            gradle wrapper --gradle-version 8.10.2
-          fi
+          gradle wrapper --gradle-version 8.10.2
           chmod +x gradlew
 
       - name: Build Debug APK
@@ -157,7 +160,19 @@ jobs:
             gh release upload "$TAG" apk-output/*.apk --clobber
             gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --latest
           else
-            gh release create "$TAG" apk-output/*.apk --title "$TITLE" --notes "$NOTES" --latest
+            gh release create "$TAG" apk-output/*.apk --target "$GITHUB_SHA" --title "$TITLE" --notes "$NOTES" --latest
+          fi
+
+      - name: Commit compiled APK into apk/ folder so it is visible in repository files
+        run: |
+          mkdir -p apk
+          cp apk-output/las-aventuras-de-antuan-debug.apk apk/las-aventuras-de-antuan-debug.apk
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f apk/las-aventuras-de-antuan-debug.apk
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: update compiled Android APK [skip ci]"
+            git push || echo "Skipped pushing apk/ commit (branch protection active; APK is still published in GitHub Releases)."
           fi
 
       - name: Write direct APK download links to workflow summary
@@ -166,3 +181,4 @@ jobs:
           echo "" >> "$GITHUB_STEP_SUMMARY"
           echo "- **Show APK on GitHub Releases:** https://github.com/${GITHUB_REPOSITORY}/releases/latest" >> "$GITHUB_STEP_SUMMARY"
           echo "- **Direct 1-Click APK Download:** https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/las-aventuras-de-antuan-debug.apk" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Visible in Repo Files:** https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/apk/las-aventuras-de-antuan-debug.apk" >> "$GITHUB_STEP_SUMMARY"
