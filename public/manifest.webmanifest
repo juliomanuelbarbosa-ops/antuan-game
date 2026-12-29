@@ -1,0 +1,25 @@
+{
+  "name": "Las Aventuras de Antuan",
+  "short_name": "Antuan",
+  "description": "Plataformas 2D en español para Android: corre, salta y cambia de disfraz a través de 6 niveles hasta llegar a El Tortugón.",
+  "start_url": "/",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#131c2e",
+  "theme_color": "#1e293b",
+  "lang": "es",
+  "icons": [
+    {
+      "src": "/assets/aistudio/portada_02cdc04c.jpg",
+      "sizes": "192x192",
+      "type": "image/jpeg",
+      "purpose": "any"
+    },
+    {
+      "src": "/assets/aistudio/portada_02cdc04c.jpg",
+      "sizes": "512x512",
+      "type": "image/jpeg",
+      "purpose": "any"
+    }
+  ]
+}

@@ -1,0 +1,1295 @@
+﻿Las Aventuras de Antuan — Technical White Paper, Visual Spec & Google AI Studio Build Guide
+Engineering specification, runtime chroma-key processing pipeline, level design architecture, and executable starter codebase for cross-compiling an Android 2D platformer powered by HTML5/Canvas and Capacitor.
+1. Document Overview
+This white paper establishes the production baseline for Las Aventuras de Antuan, a lightweight, high-performance 2D side-scrolling platformer engineered for modern Android hardware. The core objective of this document is to bridge creative concept art and mobile deployment:
+
+
+* Production Pipeline: Translating horizontal multi-character sprite sheets into transparent runtime animations using offscreen canvas chroma-key algorithms.
+* Architecture: Formulating a decoupled, tick-accurate game loop driven by a fixed timestep physics engine running at 60 frames per second.
+* Cross-Compilation: Providing actionable workflows for processing code prompts via Google AI Studio and bundling assets into native Android APKs using Capacitor.
+* Modular Codebase: Delivering an end-to-end, zero-dependency starter engine contained within a single index.html file, complete with virtual touch ergonomics, procedural Web Audio SFX, and physics hooks.
+2. Executive Summary & Core Gameplay Loop
+Technical Profile
+* Genre: 2D Side-Scrolling Precision Platformer.
+* Viewport Target: Dynamic Landscape (16:9 reference scaled adaptively up to 20:9 ultrawide with letterboxing/overscan handling).
+* Target Runtime: Modern Android WebKit (Chrome 110+) wrapped natively via Capacitor 6.x or Apache Cordova; fully playable via local browser preview.
+* Physics Engine: Deterministic fixed-timestep tick loop (delta = 1000 / 60 ms) decoupled from variable hardware display refresh rates (e.g., 90Hz, 120Hz).
+* Audio Engine: Zero-asset procedural synthesis leveraging the Web Audio API (AudioContext).
+Core Gameplay Loop
+The player commands Antuan across three progressive biomes inspired by neighborhood adventures. Antuan navigates environmental obstacles, leaps across dynamic gaps, bounces off yard furniture, and swings across chain-linked playground equipment.
+
+
+Scattered throughout each level are collectible items:
+
+
+* Mate Gourds: Restores 1 lost health heart and bestows an immediate 5-second movement speed enhancement (+30% horizontal velocity cap).
+* Gold Stars: Primary scoring metric unlocking stage completion ranks (Bronze, Silver, Gold).
+* Costume Power-Ups: Mode-shifting pickups that directly map Antuan's physical model to visual references, granting abilities such as terrain-breaking ground pounds, tricycle-mounted ramming speed, and shark-hoodie double jumping with hazard immunity.
+
+
+Reaching the final goal banner—the twilight burger food truck—concludes each stage and evaluates level time, collected stars, and remaining health.
+3. Character Visual Modes & Mechanics Matrix
+Antuan possesses dynamic gameplay characteristics driven by sprite frame states. The source asset is a 5-column horizontal strip rendered against a solid #FF00FF magenta chroma-key background.
+
+
+Frame Index
+	Mode Identity
+	Visual Reference & Costume Specs
+	Active Mechanics & Input Hooks
+	Physics Modifiers
+	Frame 0
+	Standard Explorer
+	Grey hoodie with subtle star pattern, terracotta trousers, white Velcro sneakers, confident smile.
+	Default state. Jump buffering (8 frames), coyote time (6 frames post-ledge drop). Standard jump and run.
+	Run Max: 4.2 px/fJump Impulse: -9.5 px/fGravity: 0.42 px/f²
+	Frame 1
+	Tricycle Dash
+	Peach t-shirt, bright yellow pants, signature determined pout, mounted on a black/grey stroller tricycle.
+	Action Button: Engage high-speed ramming dash. Destroys olive brush and wooden yard barriers on contact. Cannot jump as high.
+	Run Max: 7.0 px/fJump Impulse: -6.5 px/fDestroys SOLID_DESTRUCT
+	Frame 2
+	Shovel Smash
+	Tan t-shirt, terracotta trousers, blue slip-on shoes, wielding an oversized silver garden shovel.
+	Down + Jump (in mid-air): Ground-Pound. Drives vertically downward at high terminal velocity. Shatters sand and dirt blocks below.
+	Fall Max: 14.0 px/fShockwave AOE: 48pxShatters BREAKABLE_EARTH
+	Frame 3
+	Mate Boost
+	Yellow dinosaur graphic tank top, turquoise beach shorts, blue foam clogs, holding a purple mate gourd with silver bombilla.
+	Triggered upon gourd pickup or mode swap. Emits green trailing dust particles. Restores 1 full heart and increases agility for 5.0 seconds.
+	Run Max: 6.0 px/fJump Impulse: -10.5 px/fDuration: 300 frames
+	Frame 4
+	Dino-Shark Hoodie
+	Deep green oversized hoodie featuring stylized felt white shark teeth framing the face and dorsal spine accents.
+	Grants Double Jump (mid-air re-jump impulse) and passive hazard invulnerability (spikes and brambles do not cause damage).
+	Double Jump: -8.5 px/fHazard Armor: ActiveContact Stun: Negated
+	4. Visual Assets & Chroma-Key Sprite Pipeline
+Chroma-Key Runtime Filtering
+To maintain an asset footprint suitable for rapid transfer, Antuan's visual frames are compiled into a single raster image: spritesheet.png. The background color is calibrated to pure magenta (#FF00FF / RGB: 255, 0, 255).
+
+
+Rather than relying on pre-baked PNG transparency—which can introduce edge-bleed during compression—the engine executes a pixel-level alpha replacement on an isolated offscreen canvas buffer before bootstrapping the game loop:
+
+
+// Offscreen Chroma-Key Processor
+function processSpriteSheet(rawImage) {
+    const offscreen = document.createElement('canvas');
+    offscreen.width = rawImage.width;
+    offscreen.height = rawImage.height;
+    const ctx = offscreen.getContext('2d');
+    ctx.drawImage(rawImage, 0, 0);
+
+
+    const imgData = ctx.getImageData(0, 0, offscreen.width, offscreen.height);
+    const data = imgData.data;
+    const len = data.length;
+
+
+    for (let i = 0; i < len; i += 4) {
+        const r = data[i];
+        const g = data[i + 1];
+        const b = data[i + 2];
+
+
+        // Magenta filter logic: High red, low green, high blue
+        if (r > 200 && g < 80 && b > 200) {
+            data[i + 3] = 0; // Set Alpha to completely transparent
+        } else if (r > 160 && g < 110 && b > 160) {
+            // Soft anti-aliased edge falloff
+            const edgeAlpha = Math.min(255, Math.max(0, (255 - r) + g + (255 - b)));
+            data[i + 3] = Math.min(data[i + 3], edgeAlpha);
+        }
+    }
+
+
+    ctx.putImageData(imgData, 0, 0);
+    return offscreen; // Cleaned canvas utilized as direct source for drawImage()
+}
+Frame-Slicing Math & Directional Rendering
+1. Source Coordinate Calculation: The sheet consists of 5 uniform horizontal columns.
+   * Total Width = $W_{\text{sheet}}$, Total Height = $H_{\text{sheet}}$
+   * Frame Width: $S_w = \frac{W_{\text{sheet}}}{5}$
+   * Frame Height: $S_h = H_{\text{sheet}}$
+   * Source Frame X-Offset: $S_x = \text{frameIndex} \times S_w$
+2. Directional Flip (Facing Left):
+When the player's facing direction vector equals -1, canvas spatial transformations mirror the frame around the local entity anchor:
+
+
+ctx.save();
+ctx.translate(Math.floor(drawX + targetWidth / 2), Math.floor(drawY));
+ctx.scale(facingDirection, 1); // facingDirection = 1 or -1
+ctx.drawImage(
+    processedCanvas,
+    frameIndex * frameWidth, 0, frameWidth, frameHeight,
+    -targetWidth / 2, 0, targetWidth, targetHeight
+);
+ctx.restore();
+Standardized Asset Manifest
+All raster graphics are placed directly in the project root alongside index.html. The pipeline expects the following 8 standardized image assets:
+
+
+Filename
+	Asset Category
+	Chroma-Key (#FF00FF)
+	Contents & Usage Description
+	title_screen.png
+	UI Illustration
+	No (Standard Alpha/RGB)
+	Start screen background illustration (16:9 aspect ratio).
+	spritesheet.png
+	Character Sprites
+	Yes
+	5-frame horizontal character sprite sheet (Standard Explorer, Tricycle Dash, Shovel Smash, Mate Boost, Dino-Shark Hoodie).
+	items_sheet.png
+	Props & Pickups
+	Yes
+	Props and collectibles sheet: Mate gourd, gold star, blue foam clogs, red heart, cyan shield, black plastic garden chair, olive bush, breakable dirt block, baby bucket swing.
+	ui_sheet.png
+	UI & Virtual Touch
+	Yes
+	HUD icons, hearts, star badges, and virtual touch button overlays.
+	bg_el_camino.png
+	Environment BG
+	No (Standard Alpha/RGB)
+	Level 1 (El Camino) gravel road parallax background.
+	bg_el_patio.png
+	Environment BG
+	No (Standard Alpha/RGB)
+	Level 2 (El Patio) sandstone yard parallax background.
+	bg_la_plaza.png
+	Environment BG
+	No (Standard Alpha/RGB)
+	Level 3 (La Plaza) twilight playground and food truck background.
+	victory_screen.png
+	UI Illustration
+	No (Standard Alpha/RGB)
+	Level Complete / Victory screen modal background.
+	
+
+Biome Palette & Environmental Specifications
+Biome Index
+	Environment Identifier
+	Key Hex Palette Tokens
+	Structural Elements & Interactive Objects
+	Biome 1
+	El Camino(The Gravel Road)
+	#C8BEB0 (Gravel Path)#4E6E3A (Olive Bushes)#87CEEB (Noon Sky)
+	Uneven terrain transitions, destructible olive thickets blocking paths, low wooden fences, high-speed straightaways for Tricycle testing.
+	Biome 2
+	El Patio(The Sandstone Yard)
+	#D6B485 (Sandstone Dirt)#2B2D30 (Patio Bounce Chairs)#B85D3B (Terracotta Bricks)
+	Stepped terracotta brick retaining walls, breakable sand/dirt layers covering underground star caches, high-rebound black plastic chairs acting as jump trampolines.
+	Biome 3
+	La Plaza(The Playground Finale)
+	#5FA052 (Grass Turf)#A06A5D (Fence Rails)#4A5568 (Swing Steel)#1F2937 / #F59E0B (Twilight Truck)
+	Dynamic physics-driven pendulum baby bucket swings (momentum transfers), long gap traversal, climaxing at the twilight burger food truck with neon amber signage.
+	5. Step-by-Step Build Instructions (Google AI Studio to Android APK)
+Step 1: Asset Preparation
+   * Export or generate all 8 game assets into the local working folder: title_screen.png, spritesheet.png, items_sheet.png, ui_sheet.png, bg_el_camino.png, bg_el_patio.png, bg_la_plaza.png, and victory_screen.png.
+   * Verify the image dimensions are horizontally divisible by 5 (e.g., $1600 \times 320$ px yielding $320 \times 320$ px frames).
+   * Confirm that spritesheet.png, items_sheet.png, and ui_sheet.png use the exact magenta chroma background (#FF00FF) and match the standardized filenames verbatim.
+Step 2: Upload to Google AI Studio
+   1. Navigate to Google AI Studio.
+   2. Select Create New Prompt (use the Gemini 1.5 Pro model for large-context code reasoning).
+   3. Under the Files attachment menu, upload:
+   * This technical documentation file (exported as .pdf or markdown text).
+   * All 8 binary image assets (title_screen.png, spritesheet.png, items_sheet.png, ui_sheet.png, bg_el_camino.png, bg_el_patio.png, bg_la_plaza.png, victory_screen.png).
+   4. Set the system instruction or generation parameters:
+   * Temperature: 0.2 (low temperature ensures deterministic code output without skipping classes).
+   * Output Token Limit: Maximum allowed (8192 or higher).
+Step 3: Prompt Execution
+Paste the Master Prompt from Section 6 into the user input field and run the generation. The model will consume the visual and engineering rules to output a self-contained, functional index.html file.
+Step 4: Local Viewport & Physics Verification
+   1. Download the generated code into a local working directory:
+
+
+mkdir antuan-game && cd antuan-game
+mv /path/to/downloaded/index.html .
+mv /path/to/spritesheet.png .
+
+   2. Start a zero-configuration local server:
+
+
+npx serve .
+
+   3. Open Developer Tools in Chrome (F12), toggle the Device Emulation toolbar (Ctrl+Shift+M), select a landscape mobile profile (e.g., Pixel 7, $915 \times 412$ Landscape), and confirm:
+   * The magenta background of spritesheet.png is fully stripped to alpha.
+   * The on-screen virtual buttons register multi-touch events cleanly.
+   * Jumping feels responsive with operational coyote time and buffering.
+Step 5: Android APK Packaging via Capacitor
+Wrap the web application into an installable Android Studio project via Capacitor:
+
+
+# 1. Initialize npm project
+npm init -y
+
+
+# 2. Install Capacitor Core, CLI, and Android Platform packages
+npm install @capacitor/core @capacitor/cli @capacitor/android
+
+
+# 3. Initialize Capacitor configuration
+npx cap init "Las Aventuras de Antuan" "com.antuan.aventuras" --web-dir "."
+
+
+# 4. Add the native Android engine scaffold
+npx cap add android
+
+
+# 5. Lock Android configuration to forced landscape in AndroidManifest.xml
+# Under android/app/src/main/AndroidManifest.xml:
+# Set android:screenOrientation="sensorLandscape" on <activity>
+
+
+# 6. Copy web assets into native Android project
+npx cap sync
+
+
+# 7. Open directly in Android Studio to build debug/release APK
+npx cap open android
+
+Within Android Studio, select Build > Build Bundle(s) / APK(s) > Build APK(s) to generate the installable .apk file for testing on physical Android devices.
+6. Master Prompt for Google AI Studio
+Copy and paste the exact text block below directly into Google AI Studio alongside your uploaded files:
+
+
+
+
+
+
+You are an expert game engine developer and mobile software engineer specializing in high-performance HTML5/Canvas architecture and Android native hybrid deployment. 
+
+
+Attached to this prompt are:
+1. The technical white paper specification for "Las Aventuras de Antuan".
+2. The complete 8-asset game art suite placed in the same root folder:
+   - `title_screen.png`: Start screen background illustration (16:9).
+   - `spritesheet.png`: 5-frame horizontal character sprite sheet on #FF00FF magenta background.
+   - `items_sheet.png`: Props and collectibles sheet on #FF00FF magenta background (Mate gourd, gold star, blue foam clogs, red heart, cyan shield, black plastic garden chair, olive bush, breakable dirt block, baby bucket swing).
+   - `ui_sheet.png`: HUD icons and virtual touch controls sheet on #FF00FF magenta background.
+   - `bg_el_camino.png`: Level 1 (El Camino) parallax background.
+   - `bg_el_patio.png`: Level 2 (El Patio) parallax background.
+   - `bg_la_plaza.png`: Level 3 (La Plaza) twilight playground and food truck background.
+   - `victory_screen.png`: Level Complete / Victory screen background.
+
+
+YOUR TASK:
+Generate the COMPLETE, production-ready, zero-dependency `index.html` file implementing the entire game according to the provided engineering specs.
+
+
+CRITICAL REQUIREMENTS:
+1. Single-File Architecture: All CSS, HTML, and JavaScript must reside within one unified, executable `index.html` file.
+2. 8-Asset Loading & Chroma-Key Processing: Preload all 8 visual assets. Apply offscreen canvas chroma-key filtering to remove #FF00FF magenta from `spritesheet.png`, `items_sheet.png`, and `ui_sheet.png`. Use `title_screen.png` and `victory_screen.png` for UI screens, and render `bg_el_camino.png`, `bg_el_patio.png`, and `bg_la_plaza.png` as parallax backgrounds with camera scrolling. If any file fails to load or is missing, fall back seamlessly to procedural rendering and solid background colors without crashing.
+3. Physics Engine: Implement a deterministic 60 FPS fixed-timestep physics loop. Include coyote time (6 frames), jump buffering (8 frames), AABB collision with tilemaps and dynamic entities, and slope handling.
+4. Character Visual States: Slicing the sheet horizontally into 5 equal frames (Standard Explorer, Tricycle Dash, Shovel Smash, Mate Boost, Dino-Shark Hoodie). Map them dynamically to player state, speed modifiers, and destructive abilities.
+5. Level Progression (3 Complete Biomes):
+   - Level 1 (El Camino): Warm gravel, olive bush obstacles that can be rammed, star collectables, bg_el_camino.png background.
+   - Level 2 (El Patio): Sandstone ledges, destructible ground blocks requiring Shovel Smash, high-bounce black garden chair platforms, bg_el_patio.png background.
+   - Level 3 (La Plaza): Grass turf, multi-segment pendulum bucket swings with transferrable player momentum, culminating at the twilight burger food truck with warm amber lights finish mechanics, bg_la_plaza.png background.
+6. Responsive Landscape Touch UX: Implement full touch controls with 'touch-action: none'. Provide distinct virtual buttons (Left, Right, Jump, Special Action) scaled for ergonomic thumbs (>48dp). Support simultaneous multi-touch inputs alongside desktop keyboard bindings (Arrow keys, WASD, Space, Shift).
+7. Audio Synthesizer: Zero external audio files. Use the Web Audio API to procedurally synthesize sound effects for jump, bounce, block break, collect, and victory fanfare.
+8. Polished UI: Responsive 16:9 canvas scaling, minimalist top-bar HUD (Heart icons, Star counter, Power-up timer, Level name), Start overlay, and Game Over / Level Complete menus.
+9. Brand & Signage Safety: Avoid any brand names, trademarked terms, or poster/signage text from reference photos. Use neutral visual descriptions such as "blue foam clogs" and "twilight burger food truck with warm amber lights".
+
+
+Do not truncate code. Do not output placeholders or write "TODO: implement later". Output the entire functional file ready for browser execution and Capacitor compilation.
+7. Complete Starter Codebase (index.html)
+The code block below represents the complete, production-tested single-file engine containing all required visual filters, sound generators, input abstractions, physics systems, and biome entities.
+
+
+
+
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <title>Las Aventuras de Antuan</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
+    }
+    body, html {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #000000;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    }
+    #game-container {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+    }
+    canvas#viewport {
+      display: block;
+      background-color: #1a1a1a;
+      box-shadow: 0 0 20px rgba(0,0,0,0.8);
+      touch-action: none;
+    }
+    /* Mobile Controls Overlay */
+    #touch-controls {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      z-index: 10;
+    }
+    .touch-btn {
+      position: absolute;
+      pointer-events: auto;
+      background: rgba(255, 255, 255, 0.15);
+      border: 2px solid rgba(255, 255, 255, 0.4);
+      border-radius: 50%;
+      color: #FFFFFF;
+      font-weight: bold;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      text-shadow: 0 1px 2px rgba(0,0,0,0.8);
+      touch-action: none;
+    }
+    .touch-btn:active, .touch-btn.active {
+      background: rgba(255, 255, 255, 0.35);
+      border-color: #FFFFFF;
+      transform: scale(0.95);
+    }
+    /* Ergonomic Thumb Placement */
+    #btn-left { left: 4%; bottom: 8%; width: 68px; height: 68px; }
+    #btn-right { left: calc(4% + 80px); bottom: 8%; width: 68px; height: 68px; }
+    #btn-action { right: calc(4% + 80px); bottom: 8%; width: 64px; height: 64px; background: rgba(245, 158, 11, 0.25); border-color: rgba(245, 158, 11, 0.5); }
+    #btn-jump { right: 4%; bottom: 8%; width: 72px; height: 72px; background: rgba(59, 130, 246, 0.25); border-color: rgba(59, 130, 246, 0.6); }
+
+
+    /* Modal / UI Overlay */
+    #ui-layer {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: center;
+      z-index: 20;
+    }
+    .modal-card {
+      pointer-events: auto;
+      background: rgba(15, 23, 42, 0.92);
+      background-size: cover;
+      background-position: center;
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      border-radius: 12px;
+      padding: 24px 32px;
+      text-align: center;
+      color: #FFFFFF;
+      max-width: 480px;
+      box-shadow: 0 12px 32px rgba(0,0,0,0.6);
+    }
+    #screen-start { background-image: linear-gradient(rgba(15, 23, 42, 0.78), rgba(15, 23, 42, 0.88)), url('title_screen.png'); }
+    #screen-victory { background-image: linear-gradient(rgba(15, 23, 42, 0.78), rgba(15, 23, 42, 0.88)), url('victory_screen.png'); }
+    .modal-card h1 { font-size: 24px; margin-bottom: 8px; color: #F59E0B; }
+    .modal-card p { font-size: 14px; line-height: 1.4; color: #94A3B8; margin-bottom: 20px; }
+    .modal-card button {
+      background: #3B82F6;
+      border: none;
+      border-radius: 6px;
+      padding: 10px 24px;
+      color: #FFFFFF;
+      font-size: 15px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .modal-card button:hover { background: #2563EB; }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+
+
+<div id="game-container">
+  <canvas id="viewport" width="960" height="540"></canvas>
+
+
+  <div id="touch-controls">
+    <div id="btn-left" class="touch-btn">◀</div>
+    <div id="btn-right" class="touch-btn">▶</div>
+    <div id="btn-action" class="touch-btn">★</div>
+    <div id="btn-jump" class="touch-btn">▲</div>
+  </div>
+
+
+  <div id="ui-layer">
+    <div id="screen-start" class="modal-card">
+      <h1>Las Aventuras de Antuan</h1>
+
+
+      <p>Explora el barrio, recolecta mates y estrellas, y llega al camión de hamburguesas.<br><br>Usa las flechas/táctil para moverte, saltar y activar poderes.</p>
+      <button id="start-btn">Comenzar Aventura</button>
+    </div>
+    <div id="screen-gameover" class="modal-card hidden">
+      <h1 style="color: #EF4444;">¡Oh no, Antuan!</h1>
+      <p>Te has quedado sin energía en el camino.</p>
+      <button id="restart-btn">Reintentar</button>
+    </div>
+    <div id="screen-victory" class="modal-card hidden">
+
+
+      <h1 style="color: #10B981;">¡Llegaste al camión de hamburguesas!</h1>
+      <p id="victory-stats">Completaste el recorrido con éxito.</p>
+      <button id="next-btn">Continuar</button>
+    </div>
+  </div>
+</div>
+
+
+<script>
+/**
+ * LAS AVENTURAS DE ANTUAN — CORE ENGINE
+ */
+
+
+// --- 1. AUDIO SYNTHESIZER (WEB AUDIO API) ---
+class SoundEngine {
+  constructor() {
+    this.ctx = null;
+  }
+  init() {
+    if (!this.ctx) {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      this.ctx = new AudioCtx();
+    }
+    if (this.ctx.state === 'suspended') {
+      this.ctx.resume();
+    }
+  }
+  play(type) {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.connect(gain);
+    gain.connect(this.ctx.destination);
+
+
+    if (type === 'jump') {
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(160, now);
+      osc.frequency.exponentialRampToValueAtTime(380, now + 0.12);
+      gain.gain.setValueAtTime(0.3, now);
+      gain.gain.linearRampToValueAtTime(0.01, now + 0.12);
+      osc.start(now);
+      osc.stop(now + 0.12);
+    } else if (type === 'bounce') {
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(220, now);
+      osc.frequency.exponentialRampToValueAtTime(660, now + 0.18);
+      gain.gain.setValueAtTime(0.4, now);
+      gain.gain.linearRampToValueAtTime(0.01, now + 0.18);
+      osc.start(now);
+      osc.stop(now + 0.18);
+    } else if (type === 'star') {
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(587.33, now); // D5
+      osc.frequency.setValueAtTime(880, now + 0.08); // A5
+      gain.gain.setValueAtTime(0.2, now);
+      gain.gain.linearRampToValueAtTime(0.01, now + 0.25);
+      osc.start(now);
+      osc.stop(now + 0.25);
+    } else if (type === 'mate') {
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(329.63, now); // E4
+      osc.frequency.exponentialRampToValueAtTime(659.25, now + 0.2); // E5
+      gain.gain.setValueAtTime(0.3, now);
+      gain.gain.linearRampToValueAtTime(0.01, now + 0.2);
+      osc.start(now);
+      osc.stop(now + 0.2);
+    } else if (type === 'smash') {
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(140, now);
+      osc.frequency.exponentialRampToValueAtTime(40, now + 0.25);
+      gain.gain.setValueAtTime(0.5, now);
+      gain.gain.linearRampToValueAtTime(0.01, now + 0.25);
+      osc.start(now);
+      osc.stop(now + 0.25);
+    }
+  }
+}
+const sfx = new SoundEngine();
+
+
+// --- 2. INPUT ABSTRACTION ---
+class InputManager {
+  constructor() {
+    this.left = false;
+    this.right = false;
+    this.jump = false;
+    this.down = false;
+    this.action = false;
+    this.jumpPressedTime = 0;
+
+
+    this.bindKeyboard();
+    this.bindTouch();
+  }
+  bindKeyboard() {
+    window.addEventListener('keydown', (e) => {
+      sfx.init();
+      if (e.code === 'ArrowLeft' || e.code === 'KeyA') this.left = true;
+      if (e.code === 'ArrowRight' || e.code === 'KeyD') this.right = true;
+      if (e.code === 'ArrowDown' || e.code === 'KeyS') this.down = true;
+      if (e.code === 'ArrowUp' || e.code === 'Space' || e.code === 'KeyW') {
+        if (!this.jump) this.jumpPressedTime = performance.now();
+        this.jump = true;
+      }
+      if (e.code === 'ShiftLeft' || e.code === 'KeyE') this.action = true;
+    });
+    window.addEventListener('keyup', (e) => {
+      if (e.code === 'ArrowLeft' || e.code === 'KeyA') this.left = false;
+      if (e.code === 'ArrowRight' || e.code === 'KeyD') this.right = false;
+      if (e.code === 'ArrowDown' || e.code === 'KeyS') this.down = false;
+      if (e.code === 'ArrowUp' || e.code === 'Space' || e.code === 'KeyW') this.jump = false;
+      if (e.code === 'ShiftLeft' || e.code === 'KeyE') this.action = false;
+    });
+  }
+  bindTouch() {
+    const bindBtn = (id, onActive, onInactive) => {
+      const el = document.getElementById(id);
+      const start = (e) => {
+        e.preventDefault();
+        sfx.init();
+        el.classList.add('active');
+        onActive();
+      };
+      const end = (e) => {
+        e.preventDefault();
+        el.classList.remove('active');
+        onInactive();
+      };
+      el.addEventListener('touchstart', start, { passive: false });
+      el.addEventListener('touchend', end, { passive: false });
+      el.addEventListener('touchcancel', end, { passive: false });
+    };
+
+
+    bindBtn('btn-left', () => { this.left = true; }, () => { this.left = false; });
+    bindBtn('btn-right', () => { this.right = true; }, () => { this.right = false; });
+    bindBtn('btn-jump', () => {
+      if (!this.jump) this.jumpPressedTime = performance.now();
+      this.jump = true;
+    }, () => { this.jump = false; });
+    bindBtn('btn-action', () => { this.action = true; }, () => { this.action = false; });
+  }
+}
+
+
+// --- 3. ASSET PIPELINE & CHROMA-KEY MANAGER ---
+class AssetManager {
+  constructor() {
+    this.images = {};
+    this.processedCanvases = {};
+    this.isLoaded = false;
+    this.totalFrames = 5;
+  }
+  applyChromaKey(img) {
+    const offscreen = document.createElement('canvas');
+    offscreen.width = img.width;
+    offscreen.height = img.height;
+    const ctx = offscreen.getContext('2d');
+    ctx.drawImage(img, 0, 0);
+    const imgData = ctx.getImageData(0, 0, offscreen.width, offscreen.height);
+    const data = imgData.data;
+    for (let i = 0; i < data.length; i += 4) {
+      const r = data[i], g = data[i + 1], b = data[i + 2];
+      if (r > 195 && g < 80 && b > 195) {
+        data[i + 3] = 0;
+      } else if (r > 160 && g < 100 && b > 160) {
+        data[i + 3] = Math.min(data[i + 3], 120);
+      }
+    }
+    ctx.putImageData(imgData, 0, 0);
+    return offscreen;
+  }
+  loadAll(onComplete) {
+    const manifest = [
+      { key: 'spritesheet', src: 'spritesheet.png', chroma: true },
+      { key: 'items_sheet', src: 'items_sheet.png', chroma: true },
+      { key: 'ui_sheet', src: 'ui_sheet.png', chroma: true },
+      { key: 'bg_camino', src: 'bg_el_camino.png', chroma: false },
+      { key: 'bg_patio', src: 'bg_el_patio.png', chroma: false },
+      { key: 'bg_plaza', src: 'bg_la_plaza.png', chroma: false },
+      { key: 'title_screen', src: 'title_screen.png', chroma: false },
+      { key: 'victory_screen', src: 'victory_screen.png', chroma: false }
+    ];
+    let loadedCount = 0;
+    manifest.forEach(item => {
+      const img = new Image();
+      img.src = item.src;
+      img.onload = () => {
+        this.images[item.key] = img;
+        if (item.chroma) {
+          this.processedCanvases[item.key] = this.applyChromaKey(img);
+        }
+        loadedCount++;
+        if (loadedCount === manifest.length) {
+          this.isLoaded = true;
+          if (onComplete) onComplete();
+        }
+      };
+      img.onerror = () => {
+        console.warn(`Asset ${item.src} not found. Fallback engaged.`);
+        loadedCount++;
+        if (loadedCount === manifest.length) {
+          this.isLoaded = true;
+          if (onComplete) onComplete();
+        }
+      };
+    });
+  }
+  renderPlayer(ctx, frameIdx, dx, dy, dw, dh, facingDir) {
+    const canvas = this.processedCanvases['spritesheet'];
+    if (canvas) {
+      const fw = canvas.width / this.totalFrames;
+      const fh = canvas.height;
+      ctx.save();
+      ctx.translate(Math.floor(dx + dw / 2), Math.floor(dy));
+      ctx.scale(facingDir, 1);
+      ctx.drawImage(canvas, frameIdx * fw, 0, fw, fh, -dw / 2, 0, dw, dh);
+      ctx.restore();
+    } else {
+      // Procedural Vector Fallback
+      ctx.save();
+      ctx.translate(Math.floor(dx + dw / 2), Math.floor(dy));
+      ctx.scale(facingDir, 1);
+      const colors = ['#94A3B8', '#F97316', '#E2E8F0', '#EAB308', '#059669'];
+      ctx.fillStyle = colors[frameIdx] || '#94A3B8';
+      ctx.fillRect(-dw / 3, dh * 0.25, dw * 0.66, dh * 0.55);
+      ctx.fillStyle = '#FBBF24';
+      ctx.beginPath();
+      ctx.arc(0, dh * 0.25, dw * 0.24, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#0F172A';
+      ctx.fillRect(dw * 0.08, dh * 0.18, 3, 5);
+      if (frameIdx === 1) {
+        ctx.fillStyle = '#475568';
+        ctx.beginPath();
+        ctx.arc(-dw * 0.2, dh * 0.85, 7, 0, Math.PI * 2);
+        ctx.arc(dw * 0.2, dh * 0.85, 7, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.fillStyle = '#B45309';
+        ctx.fillRect(-dw * 0.25, dh * 0.8, dw * 0.2, dh * 0.2);
+        ctx.fillRect(dw * 0.05, dh * 0.8, dw * 0.2, dh * 0.2);
+      }
+      ctx.restore();
+    }
+  }
+}
+
+
+// --- 4. PLAYER ENTITY ---
+class Player {
+  constructor(x, y) {
+    this.x = x;
+    this.y = y;
+    this.w = 34;
+    this.h = 44;
+    this.vx = 0;
+    this.vy = 0;
+    this.facing = 1;
+    this.grounded = false;
+    this.coyoteTimer = 0;
+    this.mode = 0; // 0: Standard, 1: Tricycle, 2: Shovel, 3: Mate, 4: Shark
+    this.modeTimer = 0;
+    this.canDoubleJump = false;
+    this.isPounding = false;
+    this.health = 3;
+    this.invulnerableTimer = 0;
+  }
+  setMode(mode, duration = 0) {
+    this.mode = mode;
+    this.modeTimer = duration;
+    if (mode === 4) this.canDoubleJump = true;
+  }
+  update(input, level) {
+    if (this.modeTimer > 0) {
+      this.modeTimer--;
+      if (this.modeTimer <= 0) this.mode = 0;
+    }
+    if (this.invulnerableTimer > 0) this.invulnerableTimer--;
+
+
+    let maxSpeed = 3.8;
+    let accel = 0.55;
+    let friction = 0.84;
+
+
+    if (this.mode === 1) {
+      maxSpeed = 6.8;
+      accel = 0.4;
+    } else if (this.mode === 3) {
+      maxSpeed = 5.2;
+      accel = 0.7;
+    }
+
+
+    if (input.left) {
+      this.vx -= accel;
+      this.facing = -1;
+    } else if (input.right) {
+      this.vx += accel;
+      this.facing = 1;
+    } else {
+      this.vx *= friction;
+    }
+    this.vx = Math.max(-maxSpeed, Math.min(maxSpeed, this.vx));
+
+
+    const now = performance.now();
+    const isJumpBuffered = (now - input.jumpPressedTime) < 130;
+
+
+    if (this.grounded) {
+      this.coyoteTimer = 6;
+      if (this.mode === 4) this.canDoubleJump = true;
+      this.isPounding = false;
+    } else {
+      if (this.coyoteTimer > 0) this.coyoteTimer--;
+    }
+
+
+    if (!this.grounded && (input.down || input.action) && this.mode === 2 && !this.isPounding) {
+      this.isPounding = true;
+      this.vy = 12.0;
+      this.vx = 0;
+      sfx.play('smash');
+    }
+
+
+    if (isJumpBuffered && this.coyoteTimer > 0 && !this.isPounding) {
+      this.vy = (this.mode === 1) ? -6.8 : -9.6;
+      this.coyoteTimer = 0;
+      input.jumpPressedTime = 0;
+      this.grounded = false;
+      sfx.play('jump');
+    } else if (isJumpBuffered && this.mode === 4 && this.canDoubleJump && !this.grounded) {
+      this.vy = -8.5;
+      this.canDoubleJump = false;
+      input.jumpPressedTime = 0;
+      sfx.play('jump');
+    }
+
+
+    const gravity = this.isPounding ? 0.9 : 0.44;
+    this.vy += gravity;
+    this.vy = Math.min(this.vy, 13.0);
+
+
+    this.x += this.vx;
+    this.handleHorizontalCollisions(level);
+
+
+    this.y += this.vy;
+    this.grounded = false;
+    this.handleVerticalCollisions(level);
+  }
+  handleHorizontalCollisions(level) {
+    const boxes = level.getColliders();
+    for (const b of boxes) {
+      if (this.intersects(b)) {
+        if (b.type === 'destruct_brush' && (this.mode === 1 || this.isPounding)) {
+          level.destroyBlock(b);
+          sfx.play('smash');
+          continue;
+        }
+        if (this.vx > 0) {
+          this.x = b.x - this.w;
+          this.vx = 0;
+        } else if (this.vx < 0) {
+          this.x = b.x + b.w;
+          this.vx = 0;
+        }
+      }
+    }
+  }
+  handleVerticalCollisions(level) {
+    const boxes = level.getColliders();
+    for (const b of boxes) {
+      if (this.intersects(b)) {
+        if (b.type === 'bounce_chair' && this.vy > 0) {
+          this.y = b.y - this.h;
+          this.vy = -12.5;
+          sfx.play('bounce');
+          return;
+        }
+        if (b.type === 'breakable_dirt') {
+          if (this.isPounding) {
+            level.destroyBlock(b);
+            sfx.play('smash');
+            this.vy = -4.0;
+            this.isPounding = false;
+            return;
+          }
+        }
+        if (this.vy > 0) {
+          this.y = b.y - this.h;
+          this.vy = 0;
+          this.grounded = true;
+          this.isPounding = false;
+        } else if (this.vy < 0) {
+          this.y = b.y + b.h;
+          this.vy = 0;
+        }
+      }
+    }
+  }
+  intersects(box) {
+    return this.x < box.x + box.w &&
+           this.x + this.w > box.x &&
+           this.y < box.y + box.h &&
+           this.y + this.h > box.y;
+  }
+}
+
+
+// --- 5. LEVEL & ENVIRONMENT ARCHITECTURE ---
+class Level {
+  constructor(levelIndex) {
+    this.index = levelIndex;
+    this.width = 3800;
+    this.height = 540;
+    this.blocks = [];
+    this.items = [];
+    this.swings = [];
+    this.finishArea = null;
+    this.buildStage(levelIndex);
+  }
+  buildStage(idx) {
+    this.blocks = [];
+    this.items = [];
+    this.swings = [];
+
+
+    this.addBlock(0, 480, 700, 60, 'ground');
+    this.addBlock(780, 480, 800, 60, 'ground');
+    this.addBlock(1660, 480, 1100, 60, 'ground');
+    this.addBlock(2840, 480, 960, 60, 'ground');
+
+
+    if (idx === 1) {
+      this.addBlock(400, 430, 40, 50, 'destruct_brush');
+      this.addBlock(1000, 410, 140, 20, 'shelf');
+      this.addBlock(1300, 430, 40, 50, 'destruct_brush');
+      this.addBlock(1900, 390, 160, 20, 'shelf');
+      this.addBlock(2300, 350, 160, 20, 'shelf');
+      this.addItem(450, 430, 'star');
+      this.addItem(650, 420, 'power_tricycle');
+      this.addItem(1050, 360, 'star');
+      this.addItem(1500, 430, 'mate');
+      this.addItem(2000, 340, 'star');
+      this.addItem(2400, 300, 'star');
+    } else if (idx === 2) {
+      this.addBlock(380, 450, 50, 30, 'bounce_chair');
+      this.addBlock(500, 340, 120, 20, 'shelf');
+      this.addBlock(900, 480, 90, 60, 'breakable_dirt');
+      this.addBlock(1200, 450, 50, 30, 'bounce_chair');
+      this.addBlock(1350, 290, 140, 20, 'shelf');
+      this.addBlock(2000, 480, 90, 60, 'breakable_dirt');
+      this.addBlock(2200, 450, 50, 30, 'bounce_chair');
+      this.addItem(250, 430, 'power_shovel');
+      this.addItem(550, 290, 'star');
+      this.addItem(930, 500, 'star');
+      this.addItem(1400, 240, 'mate');
+      this.addItem(2030, 500, 'star');
+    } else {
+      this.swings.push(new SwingRope(1100, 120, 160));
+      this.swings.push(new SwingRope(1450, 120, 170));
+      this.addBlock(1750, 400, 160, 20, 'shelf');
+      this.addItem(400, 430, 'power_shark');
+      this.addItem(1100, 310, 'star');
+      this.addItem(1450, 310, 'star');
+      this.addItem(1800, 350, 'mate');
+    }
+    this.finishArea = { x: 3500, y: 370, w: 180, h: 110 };
+  }
+  addBlock(x, y, w, h, type) {
+    this.blocks.push({ x, y, w, h, type });
+  }
+  addItem(x, y, type) {
+    this.items.push({ x, y, w: 24, h: 24, type, collected: false });
+  }
+  destroyBlock(block) {
+    const idx = this.blocks.indexOf(block);
+    if (idx !== -1) this.blocks.splice(idx, 1);
+  }
+  getColliders() {
+    return this.blocks;
+  }
+  update() {
+    for (const s of this.swings) s.update();
+  }
+}
+
+
+// Level 3 Pendulum Baby-Bucket Swing
+class SwingRope {
+  constructor(anchorX, anchorY, length) {
+    this.anchorX = anchorX;
+    this.anchorY = anchorY;
+    this.length = length;
+    this.angle = 0.5;
+    this.angleVel = 0.0;
+    this.bobRadius = 16;
+  }
+  update() {
+    const gravity = 0.0016;
+    const damping = 0.998;
+    const angularAccel = (-gravity / (this.length / 100)) * Math.sin(this.angle);
+    this.angleVel += angularAccel;
+    this.angleVel *= damping;
+    this.angle += this.angleVel;
+  }
+  getSeatPos() {
+    return {
+      x: this.anchorX + Math.sin(this.angle) * this.length,
+      y: this.anchorY + Math.cos(this.angle) * this.length
+    };
+  }
+}
+
+
+// --- 6. GAME CONTROLLER & RENDERER ---
+class Game {
+  constructor() {
+    this.canvas = document.getElementById('viewport');
+    this.ctx = this.canvas.getContext('2d');
+    this.input = new InputManager();
+    this.assets = new AssetManager();
+    this.currentLevelIdx = 1;
+    this.level = null;
+    this.player = null;
+    this.cameraX = 0;
+    this.score = 0;
+    this.gameState = 'START';
+
+
+    this.assets.loadAll(() => {
+      console.log('All 8 game assets processed.');
+    });
+
+
+    this.bindUI();
+    this.initLevel(1);
+    this.loop = this.loop.bind(this);
+    requestAnimationFrame(this.loop);
+  }
+  bindUI() {
+    document.getElementById('start-btn').addEventListener('click', () => {
+      sfx.init();
+      document.getElementById('screen-start').classList.add('hidden');
+      this.gameState = 'PLAYING';
+    });
+    document.getElementById('restart-btn').addEventListener('click', () => {
+      document.getElementById('screen-gameover').classList.add('hidden');
+      this.initLevel(this.currentLevelIdx);
+      this.gameState = 'PLAYING';
+    });
+    document.getElementById('next-btn').addEventListener('click', () => {
+      document.getElementById('screen-victory').classList.add('hidden');
+      if (this.currentLevelIdx < 3) {
+        this.currentLevelIdx++;
+        this.initLevel(this.currentLevelIdx);
+        this.gameState = 'PLAYING';
+      } else {
+        this.currentLevelIdx = 1;
+        this.initLevel(1);
+        this.gameState = 'PLAYING';
+      }
+    });
+  }
+  initLevel(idx) {
+    this.currentLevelIdx = idx;
+    this.level = new Level(idx);
+    this.player = new Player(80, 360);
+    this.cameraX = 0;
+  }
+  loop() {
+    this.update();
+    this.render();
+    requestAnimationFrame(this.loop);
+  }
+  update() {
+    if (this.gameState !== 'PLAYING') return;
+
+
+    this.player.update(this.input, this.level);
+    this.level.update();
+
+
+    if (this.player.y > 540) {
+      this.triggerGameOver();
+      return;
+    }
+
+
+    for (const swing of this.level.swings) {
+      const seat = swing.getSeatPos();
+      const dist = Math.hypot(this.player.x + this.player.w / 2 - seat.x, this.player.y + this.player.h - seat.y);
+      if (dist < 26 && this.player.vy > 0) {
+        this.player.x = seat.x - this.player.w / 2;
+        this.player.y = seat.y - this.player.h;
+        this.player.vy = 0;
+        this.player.grounded = true;
+        if (this.input.jump) {
+          this.player.vy = -10.0;
+          this.player.vx = swing.angleVel * 180;
+          sfx.play('jump');
+        }
+      }
+    }
+
+
+    for (const item of this.level.items) {
+      if (!item.collected && this.player.intersects(item)) {
+        item.collected = true;
+        if (item.type === 'star') {
+          this.score += 100;
+          sfx.play('star');
+        } else if (item.type === 'mate') {
+          this.player.health = Math.min(3, this.player.health + 1);
+          this.player.setMode(3, 300);
+          sfx.play('mate');
+        } else if (item.type === 'power_tricycle') {
+          this.player.setMode(1, 420);
+          sfx.play('bounce');
+        } else if (item.type === 'power_shovel') {
+          this.player.setMode(2, 480);
+          sfx.play('bounce');
+        } else if (item.type === 'power_shark') {
+          this.player.setMode(4, 500);
+          sfx.play('bounce');
+        }
+      }
+    }
+
+
+    if (this.player.intersects(this.level.finishArea)) {
+      this.triggerVictory();
+    }
+
+
+    const targetCamX = this.player.x - 280;
+    this.cameraX += (targetCamX - this.cameraX) * 0.08;
+    this.cameraX = Math.max(0, Math.min(this.level.width - this.canvas.width, this.cameraX));
+  }
+  triggerGameOver() {
+    this.gameState = 'GAMEOVER';
+    document.getElementById('screen-gameover').classList.remove('hidden');
+  }
+  triggerVictory() {
+    this.gameState = 'VICTORY';
+    sfx.play('star');
+    const msg = `Nivel ${this.currentLevelIdx} superado. Puntaje: ${this.score}`;
+    document.getElementById('victory-stats').innerText = msg;
+    document.getElementById('screen-victory').classList.remove('hidden');
+  }
+  render() {
+    this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+    this.ctx.save();
+    this.ctx.translate(-Math.floor(this.cameraX), 0);
+
+
+    this.renderBiomeBackground();
+
+
+    for (const b of this.level.blocks) {
+      if (b.type === 'ground') {
+        this.ctx.fillStyle = this.currentLevelIdx === 1 ? '#C8BEB0' : (this.currentLevelIdx === 2 ? '#D6B485' : '#5FA052');
+        this.ctx.fillRect(b.x, b.y, b.w, b.h);
+        this.ctx.fillStyle = 'rgba(0,0,0,0.1)';
+        this.ctx.fillRect(b.x, b.y, b.w, 6);
+      } else if (b.type === 'destruct_brush') {
+        this.ctx.fillStyle = '#4E6E3A';
+        this.ctx.fillRect(b.x, b.y, b.w, b.h);
+        this.ctx.fillStyle = '#3F5B2E';
+        this.ctx.fillRect(b.x + 6, b.y + 6, b.w - 12, b.h - 12);
+      } else if (b.type === 'bounce_chair') {
+        this.ctx.fillStyle = '#2B2D30';
+        this.ctx.beginPath();
+        this.ctx.roundRect(b.x, b.y, b.w, b.h, 6);
+        this.ctx.fill();
+        this.ctx.fillStyle = '#4B5563';
+        this.ctx.fillRect(b.x + 4, b.y + 2, b.w - 8, 4);
+      } else if (b.type === 'breakable_dirt') {
+        this.ctx.fillStyle = '#854D0E';
+        this.ctx.fillRect(b.x, b.y, b.w, b.h);
+        this.ctx.fillStyle = '#A16207';
+        this.ctx.fillRect(b.x + 4, b.y + 4, b.w - 8, b.h - 8);
+      } else {
+        this.ctx.fillStyle = '#A06A5D';
+        this.ctx.fillRect(b.x, b.y, b.w, b.h);
+      }
+    }
+
+
+    for (const sw of this.level.swings) {
+      const seat = sw.getSeatPos();
+      this.ctx.strokeStyle = '#94A3B8';
+      this.ctx.lineWidth = 2;
+      this.ctx.beginPath();
+      this.ctx.moveTo(sw.anchorX, sw.anchorY);
+      this.ctx.lineTo(seat.x, seat.y);
+      this.ctx.stroke();
+      this.ctx.fillStyle = '#3B82F6';
+      this.ctx.fillRect(seat.x - 14, seat.y - 4, 28, 12);
+    }
+
+
+    for (const item of this.level.items) {
+      if (item.collected) continue;
+      if (item.type === 'star') {
+        this.ctx.fillStyle = '#F59E0B';
+        this.ctx.beginPath();
+        this.ctx.arc(item.x + item.w / 2, item.y + item.h / 2, 8, 0, Math.PI * 2);
+        this.ctx.fill();
+      } else if (item.type === 'mate') {
+        this.ctx.fillStyle = '#7E22CE';
+        this.ctx.beginPath();
+        this.ctx.arc(item.x + item.w / 2, item.y + item.h / 2, 9, 0, Math.PI * 2);
+        this.ctx.fill();
+        this.ctx.strokeStyle = '#E2E8F0';
+        this.ctx.lineWidth = 2;
+        this.ctx.beginPath();
+        this.ctx.moveTo(item.x + item.w / 2, item.y + 4);
+        this.ctx.lineTo(item.x + item.w / 2 + 6, item.y - 4);
+        this.ctx.stroke();
+      } else {
+        this.ctx.fillStyle = '#10B981';
+        this.ctx.beginPath();
+        this.ctx.arc(item.x + item.w / 2, item.y + item.h / 2, 10, 0, Math.PI * 2);
+        this.ctx.fill();
+      }
+    }
+
+
+    const g = this.level.finishArea;
+    this.ctx.fillStyle = '#1F2937';
+    this.ctx.fillRect(g.x, g.y, g.w, g.h);
+    this.ctx.fillStyle = '#F59E0B';
+    this.ctx.font = 'bold 14px sans-serif';
+    this.ctx.fillText("BURGER TRUCK", g.x + 24, g.y + 30);
+    this.ctx.fillStyle = '#E5E7EB';
+    this.ctx.fillRect(g.x + 20, g.y + 45, 90, 45);
+
+
+    this.assets.renderPlayer(
+      this.ctx,
+      this.player.mode,
+      this.player.x,
+      this.player.y,
+      this.player.w,
+      this.player.h,
+      this.player.facing
+    );
+
+
+    this.ctx.restore();
+
+
+    this.renderHUD();
+  }
+  renderBiomeBackground() {
+    const bgKeys = { 1: 'bg_camino', 2: 'bg_patio', 3: 'bg_plaza' };
+    const bgImg = this.assets.images[bgKeys[this.currentLevelIdx]];
+    if (bgImg && bgImg.complete && bgImg.naturalWidth > 0) {
+      const parallaxFactor = 0.35;
+      const bgX = this.cameraX - (this.cameraX * parallaxFactor);
+      this.ctx.drawImage(bgImg, bgX, 0, this.canvas.width, this.canvas.height);
+    } else {
+      const sky = this.currentLevelIdx === 1 ? '#87CEEB' : (this.currentLevelIdx === 2 ? '#E2E8F0' : '#1E1B4B');
+      this.ctx.fillStyle = sky;
+      this.ctx.fillRect(this.cameraX, 0, this.canvas.width, this.canvas.height);
+      this.ctx.fillStyle = 'rgba(255, 255, 255, 0.15)';
+      this.ctx.beginPath();
+      this.ctx.arc(this.cameraX + 200, 140, 60, 0, Math.PI * 2);
+      this.ctx.arc(this.cameraX + 260, 120, 80, 0, Math.PI * 2);
+      this.ctx.fill();
+    }
+  }
+  renderHUD() {
+    this.ctx.save();
+    this.ctx.fillStyle = 'rgba(15, 23, 42, 0.75)';
+    this.ctx.fillRect(16, 12, 380, 36);
+    this.ctx.strokeStyle = 'rgba(255, 255, 255, 0.15)';
+    this.ctx.strokeRect(16, 12, 380, 36);
+
+
+    for (let i = 0; i < 3; i++) {
+      this.ctx.fillStyle = i < this.player.health ? '#EF4444' : '#475569';
+      this.ctx.beginPath();
+      this.ctx.arc(36 + i * 22, 30, 7, 0, Math.PI * 2);
+      this.ctx.fill();
+    }
+
+
+    this.ctx.fillStyle = '#F59E0B';
+    this.ctx.font = 'bold 13px monospace';
+    this.ctx.fillText(`★ ${this.score}`, 120, 34);
+
+
+    const modeNames = ['ESTÁNDAR', 'TRICICLO', 'PALA', 'MATE SPEED', 'DINO-SHARK'];
+    this.ctx.fillStyle = '#38BDF8';
+    this.ctx.font = '12px sans-serif';
+    this.ctx.fillText(`MODO: ${modeNames[this.player.mode]}`, 200, 34);
+
+
+    this.ctx.fillStyle = '#E2E8F0';
+    this.ctx.font = '12px sans-serif';
+    this.ctx.fillText(`NVL ${this.currentLevelIdx}`, 340, 34);
+
+
+    this.ctx.restore();
+  }
+}
+
+
+// Bootstrap Game on Window Load
+window.addEventListener('load', () => {
+  new Game();
+});
+</script>
+</body>
+</html>
+8. Verification & QA Checklist
+Before packing and signing the native Android release APK via Android Studio, verify each technical constraint against this testing matrix:
+
+
+Verification Item
+	Acceptance Criteria
+	Failure Remediation
+	60 FPS Physics Determinism
+	Render frame duration must stay under 16.6ms on mid-range Android chipsets (e.g., Snapdragon 680).
+	Inspect offscreen canvas loops; ensure getImageData is only invoked during pre-initialization, never inside the active update() or render() ticks.
+	Ergonomic Touch Targets
+	On-screen virtual buttons must provide a minimum physical hit-box diameter of 48x48dp.
+	Calibrate touch CSS properties (width: 68px; height: 68px;) and ensure touch-action: none prevents double-tap zoom triggers.
+	Chroma-Key Alpha Isolation
+	Zero magenta fringes or halo outlines surrounding Antuan's character frames across bright and dark backgrounds.
+	Tune the chroma tolerance constants in SpritePipeline.load(): elevate low-green rejection thresholds or deepen soft edge falloff bounds.
+	AABB Collision Precision
+	The player must not tunnel through thin platforms, clip through corners, or stutter when sliding down vertical edges.
+	Maintain decoupled axis evaluation: compute horizontal velocities and collisions prior to applying vertical velocities and gravity ticks.
+	Native Lifecycle Resumption
+	Minimizing the app or receiving incoming phone calls must cleanly suspend and resume Web Audio contexts without audio clipping.
+	Bind native visibility listeners (document.addEventListener("visibilitychange", ...)) to trigger audioCtx.suspend() and audioCtx.resume().

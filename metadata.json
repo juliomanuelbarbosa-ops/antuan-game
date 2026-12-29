@@ -1,0 +1,6 @@
+{
+  "name": "Las Aventuras de Antuan",
+  "description": "Plataformas 2D en español para Android y web: corre, salta, usa disfraces y poderes a través de 6 niveles hasta llegar al camión El Tortugón.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

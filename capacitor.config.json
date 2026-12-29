@@ -1,0 +1,14 @@
+{
+  "appId": "com.antuan.aventuras",
+  "appName": "Las Aventuras de Antuan",
+  "webDir": "dist",
+  "android": {
+    "allowMixedContent": false,
+    "backgroundColor": "#131c2e",
+    "captureInput": true,
+    "webContentsDebuggingEnabled": false
+  },
+  "server": {
+    "androidScheme": "https"
+  }
+}
