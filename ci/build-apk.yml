@@ -107,6 +107,7 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            trap 'rm -f app/release-keystore.jks' EXIT
             echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > app/release-keystore.jks
             ./gradlew assembleRelease bundleRelease \
               -Pandroid.injected.signing.store.file="$(pwd)/app/release-keystore.jks" \
@@ -114,6 +115,7 @@ jobs:
               -Pandroid.injected.signing.key.alias="$ANDROID_KEY_ALIAS" \
               -Pandroid.injected.signing.key.password="$ANDROID_KEY_PASSWORD" \
               --no-daemon
+            rm -f app/release-keystore.jks
           else
             echo "Signing secrets not configured; skipping signed release APK/AAB (debug APK is ready)."
           fi
