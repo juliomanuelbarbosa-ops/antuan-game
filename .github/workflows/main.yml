@@ -1,0 +1,186 @@
+name: Build Android APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    name: Compile & Publish Android APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Set up JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Accept Android SDK licenses & install API 35
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Set up Gradle 8.10.2 & caching
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.10.2
+
+      - name: Install dependencies & run unit test suites
+        run: |
+          npm install --legacy-peer-deps
+          npx tsx --test src/game/physics.test.ts src/game/progression.test.ts
+
+      - name: Build production web bundle
+        run: npm run build
+
+      - name: Bootstrap & sync Capacitor Android project
+        run: |
+          npm install --no-save --legacy-peer-deps @capacitor/core@^6.2.0 @capacitor/cli@^6.2.0 @capacitor/android@^6.2.0
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+
+      - name: Enforce landscape orientation, AGP 8.5.2, SDK 26-35 & R8 rules
+        run: |
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          if ! grep -q 'android:screenOrientation=' "$MANIFEST"; then
+            sed -i 's/android:name=".MainActivity"/android:name=".MainActivity" android:screenOrientation="sensorLandscape"/' "$MANIFEST"
+          fi
+          if [ -f "android/build.gradle" ]; then
+            sed -i "s/com.android.tools.build:gradle:[0-9.]\+/com.android.tools.build:gradle:8.5.2/" android/build.gradle
+          fi
+          if [ -f "android/variables.gradle" ]; then
+            sed -i 's/minSdkVersion = [0-9]\+/minSdkVersion = 26/' android/variables.gradle
+            sed -i 's/compileSdkVersion = [0-9]\+/compileSdkVersion = 35/' android/variables.gradle
+            sed -i 's/targetSdkVersion = [0-9]\+/targetSdkVersion = 35/' android/variables.gradle
+          fi
+          if [ -f "android/app/build.gradle" ]; then
+            sed -i 's/minifyEnabled false/minifyEnabled true\n            shrinkResources true/' android/app/build.gradle
+          fi
+          cat << 'EOF' >> android/app/proguard-rules.pro
+
+          # Keep Capacitor WebView bridge & app entry point
+          -keep class com.getcapacitor.** { *; }
+          -keep class com.antuan.aventuras.** { *; }
+          -keepclassmembers class * {
+              @android.webkit.JavascriptInterface <methods>;
+          }
+          EOF
+
+      - name: Ensure Gradle 8.10.2 wrapper is ready
+        working-directory: android
+        run: |
+          gradle wrapper --gradle-version 8.10.2
+          chmod +x gradlew
+
+      - name: Build Debug APK
+        working-directory: android
+        run: ./gradlew assembleDebug --no-daemon
+
+      - name: Build Signed Release APK & Play Store AAB (when signing secrets are configured)
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            trap 'rm -f app/release-keystore.jks' EXIT
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > app/release-keystore.jks
+            ./gradlew assembleRelease bundleRelease \
+              -Pandroid.injected.signing.store.file="$(pwd)/app/release-keystore.jks" \
+              -Pandroid.injected.signing.store.password="$ANDROID_KEYSTORE_PASSWORD" \
+              -Pandroid.injected.signing.key.alias="$ANDROID_KEY_ALIAS" \
+              -Pandroid.injected.signing.key.password="$ANDROID_KEY_PASSWORD" \
+              --no-daemon
+            rm -f app/release-keystore.jks
+          else
+            echo "Signing secrets not configured; skipping signed release APK/AAB (debug APK is ready)."
+          fi
+
+      - name: Stage APK & AAB outputs
+        run: |
+          mkdir -p apk-output
+          cp android/app/build/outputs/apk/debug/app-debug.apk apk-output/las-aventuras-de-antuan-debug.apk
+          if [ -f "android/app/build/outputs/apk/release/app-release.apk" ]; then
+            cp android/app/build/outputs/apk/release/app-release.apk apk-output/las-aventuras-de-antuan-release.apk
+          fi
+          if [ -f "android/app/build/outputs/bundle/release/app-release.aab" ]; then
+            cp android/app/build/outputs/bundle/release/app-release.aab apk-output/las-aventuras-de-antuan-release.aab
+          fi
+          ls -lh apk-output/
+
+      - name: Upload APK & AAB artifacts to GitHub Actions
+        uses: actions/upload-artifact@v4
+        with:
+          name: las-aventuras-de-antuan-android-builds
+          path: |
+            apk-output/*.apk
+            apk-output/*.aab
+          retention-days: 90
+
+      - name: Publish APK directly to GitHub Releases (latest)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="latest"
+          SHORT_SHA="${GITHUB_SHA::7}"
+          TITLE="Las Aventuras de Antuan — Latest Android APK"
+          NOTES=$(cat <<EOF
+          Automated Android APK build from commit \`${SHORT_SHA}\`.
+
+          ### Direct Download & Install on Android
+          1. Tap **\`las-aventuras-de-antuan-debug.apk\`** under **Assets** below (or **\`las-aventuras-de-antuan-release.apk\`** if signing secrets are configured).
+          2. Open the downloaded \`.apk\` file on your Android phone (Android 8.0 / API 26+).
+          3. Allow **Install unknown apps** if prompted and enjoy **Las Aventuras de Antuan** in landscape mode!
+          EOF
+          )
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" apk-output/*.apk --clobber
+            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --latest
+          else
+            gh release create "$TAG" apk-output/*.apk --target "$GITHUB_SHA" --title "$TITLE" --notes "$NOTES" --latest
+          fi
+
+      - name: Commit compiled APK into apk/ folder so it is visible in repository files
+        run: |
+          mkdir -p apk
+          cp apk-output/las-aventuras-de-antuan-debug.apk apk/las-aventuras-de-antuan-debug.apk
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f apk/las-aventuras-de-antuan-debug.apk
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: update compiled Android APK [skip ci]"
+            git push || echo "Skipped pushing apk/ commit (branch protection active; APK is still published in GitHub Releases)."
+          fi
+
+      - name: Write direct APK download links to workflow summary
+        run: |
+          echo "## Android APK Ready on GitHub" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Show APK on GitHub Releases:** https://github.com/${GITHUB_REPOSITORY}/releases/latest" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Direct 1-Click APK Download:** https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/las-aventuras-de-antuan-debug.apk" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Visible in Repo Files:** https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/apk/las-aventuras-de-antuan-debug.apk" >> "$GITHUB_STEP_SUMMARY"
