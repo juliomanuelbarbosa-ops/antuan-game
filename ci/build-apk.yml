@@ -32,13 +32,18 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Accept Android SDK licenses & install API 35
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          SDKMANAGER="$(command -v sdkmanager || find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1)"
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null || true
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-35" "build-tools;35.0.0"
+          else
+            echo "Using preinstalled Android SDK at $SDK_ROOT"
+          fi
 
       - name: Set up Gradle 8.10.2 & caching
         uses: gradle/actions/setup-gradle@v4
@@ -174,7 +179,7 @@ jobs:
           git add -f apk/las-aventuras-de-antuan-debug.apk
           if ! git diff --cached --quiet; then
             git commit -m "chore: update compiled Android APK [skip ci]"
-            git push || echo "Skipped pushing apk/ commit (branch protection active; APK is still published in GitHub Releases)."
+            git push origin "HEAD:${GITHUB_REF_NAME}" || echo "Skipped pushing apk/ commit (branch protection active; APK is still published in GitHub Releases)."
           fi
 
       - name: Write direct APK download links to workflow summary
